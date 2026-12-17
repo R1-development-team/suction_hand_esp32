@@ -1,4 +1,7 @@
 #include <Arduino.h>
+#include <soc/gpio_reg.h>
+#include <soc/soc.h>
+#include "SpindleEncoder.h"
 
 // ===== ピンアサイン =====
 constexpr uint8_t PIN_VREF = 12;  // TB67H450 VREF（PWM + RCフィルタで電圧を作る）
@@ -7,6 +10,50 @@ constexpr uint8_t PIN_IN2  = 27;  // TB67H450 IN2
 constexpr uint8_t PIN_ISENSE = 32;  // ACS37041 VIOUT（ADC1）
 constexpr uint8_t PIN_BLDC_DIR = 26;  // Nidec 24H 5番ピン CW/CCW（HIGH=CW, LOW=CCW）
 constexpr uint8_t PIN_BLDC_PWM = 25;  // Nidec 24H 4番ピン PWM（負論理: Duty 0%=最高速, 100%=停止）
+
+// 24H404H070 の8番がA、7番がB。減速比89:9の符号は実機で要確認。
+#ifndef SPINDLE_ENCODER_A
+#define SPINDLE_ENCODER_A 18
+#endif
+#ifndef SPINDLE_ENCODER_B
+#define SPINDLE_ENCODER_B 19
+#endif
+constexpr bool encoderPinAllowed(int pin) {
+  // Both inputs must be on the same 32-bit GPIO register. Exclude flash, UART and motor pins.
+  return pin == 4 || pin == 13 || (pin >= 16 && pin <= 19) || (pin >= 21 && pin <= 23);
+}
+static_assert(encoderPinAllowed(SPINDLE_ENCODER_A) && encoderPinAllowed(SPINDLE_ENCODER_B) &&
+              SPINDLE_ENCODER_A != SPINDLE_ENCODER_B, "Use two independent encoder GPIOs");
+
+SpindleEncoder spindleEncoder;
+portMUX_TYPE encoderLock = portMUX_INITIALIZER_UNLOCKED;
+
+uint8_t IRAM_ATTR readEncoderAB() {
+  const uint32_t inputs = REG_READ(GPIO_IN_REG);
+  return (((inputs >> SPINDLE_ENCODER_A) & 1u) << 1) | ((inputs >> SPINDLE_ENCODER_B) & 1u);
+}
+
+void IRAM_ATTR onEncoderEdge() {
+  portENTER_CRITICAL_ISR(&encoderLock);
+  spindleEncoder.edge(readEncoderAB());
+  portEXIT_CRITICAL_ISR(&encoderLock);
+}
+
+void reportEncoder(uint32_t nowMs) {
+  portENTER_CRITICAL(&encoderLock);
+  const EncoderSample sample = spindleEncoder.sample(nowMs);
+  portEXIT_CRITICAL(&encoderLock);
+  if (!sample.valid) return;
+  double degrees;
+  if (sample.spindleDegrees(MOTOR_TURNS, degrees)) {
+    Serial.printf(">spindle_relative_deg:%.4f\n", degrees);
+    // Reserve serial bandwidth for the output angle. Motor diagnostics run at 10 Hz.
+    static uint32_t lastMotorMs = 0;
+    if (nowMs - lastMotorMs < 100) return;
+    lastMotorMs = nowMs;
+  }
+  Serial.printf(">motor_relative_deg:%.1f\n", sample.motorDegrees());
+}
 
 // ===== Nidec 24H BLDC設定 =====
 constexpr uint32_t BLDC_PWM_FREQ = 20000;  // 20〜30kHz推奨
@@ -115,6 +162,10 @@ void bldcApplySpeed() {
 
 void bldcSetSpeed(int pct) {
   bldcSpeedPct = constrain(pct, 0, 100);
+  const uint32_t nowMs = millis();
+  portENTER_CRITICAL(&encoderLock);
+  spindleEncoder.setSpeed(bldcSpeedPct, readEncoderAB(), nowMs);
+  portEXIT_CRITICAL(&encoderLock);
   bldcApplySpeed();
   Serial.printf("BLDC speed: %d%% (%s)\n", bldcSpeedPct, bldcCw ? "CW" : "CCW");
 }
@@ -127,7 +178,12 @@ void bldcSetDirection(bool cw) {
   // 回転中の反転は一度止めてから切り替える
   if (bldcSpeedPct > 0) {
     bldcWriteDuty(BLDC_PWM_MAX);
+    const uint32_t brakeStartMs = millis();
     delay(200);
+    const uint32_t brakeDurationMs = millis() - brakeStartMs;
+    portENTER_CRITICAL(&encoderLock);
+    spindleEncoder.excludeBrakeTime(brakeDurationMs);
+    portEXIT_CRITICAL(&encoderLock);
   }
   bldcCw = cw;
   digitalWrite(PIN_BLDC_DIR, cw ? HIGH : LOW);
@@ -154,6 +210,10 @@ void setup() {
   pinMode(PIN_IN2, OUTPUT);
   setMotor(Motor::Brake);
   bldcBegin();
+  pinMode(SPINDLE_ENCODER_A, INPUT_PULLUP);
+  pinMode(SPINDLE_ENCODER_B, INPUT_PULLUP);
+  attachInterrupt(SPINDLE_ENCODER_A, onEncoderEdge, CHANGE);
+  attachInterrupt(SPINDLE_ENCODER_B, onEncoderEdge, CHANGE);
 
 #if ESP_ARDUINO_VERSION_MAJOR >= 3
   ledcAttach(PIN_VREF, VREF_PWM_FREQ, VREF_PWM_BITS);
@@ -225,5 +285,6 @@ void loop() {
     //Serial.printf(">sensor_mV:%.1f\n", mv);
     Serial.printf(">state:%d\n", motorStateValue(currentMotor));
     Serial.printf(">bldc_speed_pct:%d\n", bldcCw ? bldcSpeedPct : -bldcSpeedPct);
+    reportEncoder(millis());
   }
 }
