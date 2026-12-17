@@ -1,4 +1,5 @@
 #include <assert.h>
+#include <math.h>
 #include <stdio.h>
 #include "SpindleEncoder.h"
 
@@ -32,6 +33,16 @@ int main() {
   double degrees = 0;
   assert(!first.spindleDegrees(0., degrees));
   assert(first.spindleDegrees(-10., degrees) && degrees == -36.);
+  // 89:9 requires fractional division. A single motor revolution is 36.4045° at the tool.
+  assert(first.spindleDegrees(MOTOR_TURNS, degrees) && fabs(degrees - 36.404494382) < 1e-8);
+  assert(first.spindleDegrees(-MOTOR_TURNS, degrees) && fabs(degrees + 36.404494382) < 1e-8);
+  // 89 forward motor turns give 9 output turns. Reverse through zero to -9 turns.
+  SpindleEncoder geared;
+  geared.setSpeed(40, 0, 0);
+  for (int i = 0; i < 8900; ++i) cycle(geared);
+  assert(geared.sample(10).spindleDegrees(MOTOR_TURNS, degrees) && fabs(degrees - 3240.) < 1e-8);
+  for (int i = 0; i < 17800; ++i) cycle(geared, false);
+  assert(geared.sample(20).spindleDegrees(MOTOR_TURNS, degrees) && fabs(degrees + 3240.) < 1e-8);
   for (int i = 0; i < 100; ++i) cycle(encoder);
   assert(encoder.sample(30).motorDegrees() == 720.);
 

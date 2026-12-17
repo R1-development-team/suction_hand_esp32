@@ -1,10 +1,19 @@
 #pragma once
 
+#include <float.h>
 #include <stdint.h>
 
 // 24H404H070: 100 A periods per motor turn, both edges of both channels.
 constexpr int COUNTS_PER_MOTOR_TURN = 400;
 constexpr uint32_t ENCODER_TIMEOUT_MS = 100;
+
+// 9-tooth motor gear and 89-tooth output gear. A leading B is positive by default.
+#ifndef SPINDLE_MOTOR_TURNS_PER_OUTPUT_TURN
+#define SPINDLE_MOTOR_TURNS_PER_OUTPUT_TURN (89.0 / 9.0)
+#endif
+constexpr double MOTOR_TURNS = SPINDLE_MOTOR_TURNS_PER_OUTPUT_TURN;
+static_assert(MOTOR_TURNS == 0 || (MOTOR_TURNS >= 1 && MOTOR_TURNS <= DBL_MAX) ||
+              (MOTOR_TURNS <= -1 && MOTOR_TURNS >= -DBL_MAX), "Expected a signed reduction ratio or zero");
 
 struct EncoderSample {
   int64_t counts;

@@ -1,5 +1,4 @@
 #include <Arduino.h>
-#include <float.h>
 #include <soc/gpio_reg.h>
 #include <soc/soc.h>
 #include "SpindleEncoder.h"
@@ -12,26 +11,19 @@ constexpr uint8_t PIN_ISENSE = 32;  // ACS37041 VIOUT（ADC1）
 constexpr uint8_t PIN_BLDC_DIR = 26;  // Nidec 24H 5番ピン CW/CCW（HIGH=CW, LOW=CCW）
 constexpr uint8_t PIN_BLDC_PWM = 25;  // Nidec 24H 4番ピン PWM（負論理: Duty 0%=最高速, 100%=停止）
 
-// 24H404H070 の8番がA、7番がB。出力軸の正方向1回転あたりのモーター回転数は要校正。
+// 24H404H070 の8番がA、7番がB。減速比89:9の符号は実機で要確認。
 #ifndef SPINDLE_ENCODER_A
 #define SPINDLE_ENCODER_A 18
 #endif
 #ifndef SPINDLE_ENCODER_B
 #define SPINDLE_ENCODER_B 19
 #endif
-#ifndef SPINDLE_MOTOR_TURNS_PER_OUTPUT_TURN
-#define SPINDLE_MOTOR_TURNS_PER_OUTPUT_TURN 0.0
-#endif
-
 constexpr bool encoderPinAllowed(int pin) {
   // Both inputs must be on the same 32-bit GPIO register. Exclude flash, UART and motor pins.
   return pin == 4 || pin == 13 || (pin >= 16 && pin <= 19) || (pin >= 21 && pin <= 23);
 }
 static_assert(encoderPinAllowed(SPINDLE_ENCODER_A) && encoderPinAllowed(SPINDLE_ENCODER_B) &&
               SPINDLE_ENCODER_A != SPINDLE_ENCODER_B, "Use two independent encoder GPIOs");
-constexpr double MOTOR_TURNS = SPINDLE_MOTOR_TURNS_PER_OUTPUT_TURN;
-static_assert(MOTOR_TURNS == 0 || (MOTOR_TURNS >= 1 && MOTOR_TURNS <= DBL_MAX) ||
-              (MOTOR_TURNS <= -1 && MOTOR_TURNS >= -DBL_MAX), "Expected a signed reduction ratio or zero");
 
 SpindleEncoder spindleEncoder;
 portMUX_TYPE encoderLock = portMUX_INITIALIZER_UNLOCKED;
